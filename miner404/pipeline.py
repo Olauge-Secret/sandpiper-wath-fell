@@ -118,10 +118,11 @@ ASTRA_STEPS = (6, 4, 1)
 
 ASTRA62 = "gpt-6.2-astra"
 LATE = "gpt-6.3-astra"
-LATE_FIRST = 6
+LATE_FIRST = 5
 LATE_THINKING = 5500
 LATE_NEED = 11500
 LIGHT_NEED = 6000
+LATE_ASK = 1024
 LA_CAP = 8000
 P12_EFFORT = "high"
 P12_STEP = -1
@@ -937,7 +938,8 @@ class Pipeline:
         from .budget import CHARS_PER_TOKEN, TOKENS_PER_IMAGE
         weights = PRICING["models"][LATE]
         text = len(self.instructions) + len(module.raw) + len(prompts.REWRITE_PATCH) + 3000
-        left = (CREDIT_LIMIT * (1 - SAFETY) - self.end_reserve - self.budget.credits - sum(self.gate_reserve(2))
+        left = (CREDIT_LIMIT * (1 - SAFETY) - self.end_reserve - self.budget.credits
+                - self.lean_held() - 2 * worst_case(SOL, 900, 3, LATE_ASK)
                 - (text / CHARS_PER_TOKEN + 8 * TOKENS_PER_IMAGE) * weights["input_credits_per_token"])
         need = min(LATE_NEED, int(len(module.raw) / MODULE_CHARS_PER_TOKEN) + LATE_THINKING)
         return min(ASTRA_MAX_OUTPUT, int(left // weights["output_credits_per_token"])), need
@@ -1061,7 +1063,7 @@ class Pipeline:
         at = lambda steps: [k - index for k in steps if index <= k < index + len(rest)]
         moves = ([("high", i) for i in at(LATE_STEPS)] + [("xhigh", i) for i in at(ASTRA_STEPS) if rest[i].rewrites[:1]
                   and rest[i].rewrites[0][0] == ASTRA] + [("drop", i) for i in at(LATE_STEPS) if i]
-                 + [("xhigh", i) for i in at(MID_STEPS)] + [("high", i) for i in at(MID_STEPS)]
+                 + [("xhigh", i) for i in at(MID_STEPS)] + [("high", i) for i in at(MID_STEPS[:-1])]
                  + [("drop", i) for i in at(MID_STEPS) if i]
                  + [("xhigh", i) for i in at(EARLY_STEPS)] + [("high", i) for i in at(EARLY_STEPS)])
         moves = [(kind, i) for kind, i in moves if kind != "high" or base[index + i].rewrites[:1] != ((SOL, "max"),)]
@@ -1110,7 +1112,7 @@ class Pipeline:
     def gate_reserve(self, views: int = 2) -> tuple[float, ...]:
 
 
-        return tuple(self.worst(self.ask_call(0, b"", b"", angle, GATE_LOW_MAX_OUTPUT)) for angle in GATE_ANGLES[:views])
+        return tuple(self.worst(self.ask_call(0, b"", b"", angle, LATE_ASK if self.late else GATE_LOW_MAX_OUTPUT)) for angle in GATE_ANGLES[:views])
 
     def judge_pick(self, pool: ThreadPoolExecutor, parent: Candidate, child: Candidate, request_id: int, index: int = 0,
                    views: int = 2, max_output: int = GATE_MAX_OUTPUT) -> bool:
@@ -1121,7 +1123,7 @@ class Pipeline:
             self.gate_notes = ""
             return True
         if LOW_BUDGET:
-            max_output = min(max_output, GATE_LOW_MAX_OUTPUT)
+            max_output = min(max_output, LATE_ASK if self.late else GATE_LOW_MAX_OUTPUT)
         p12 = LOW_BUDGET and self.p12_done
         if p12:
             max_output = min(max_output, P12_ASK_MAX_OUTPUT)
